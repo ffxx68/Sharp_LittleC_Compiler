@@ -60,6 +60,11 @@ together with `--dsk`.
 Run `test/test_dsk.ps1` to verify the header and raw payload; it accepts an
 optional path to the PASM executable.
 
+Run `test/test_expressions.ps1` to verify deferred byte/word expression
+operands, including forward `LB(label)` and `HB(label)` references.
+Undefined symbols in deferred expressions fail assembly without writing an
+output file.
+
 How the test script works
 - Run `test/test_pasm.ps1` from the `test` subdirectory, passing the `.asm` filename as a parameter. The script:
   - assembles it with the local C version of PASM, producing `<name>_c.bin` (optionally use `-d` to generate `debug.txt`),
@@ -91,7 +96,12 @@ cd test
 - The C version produces binaries identical to the Pascal version for the first three tests, as verified with `fc /b`.
 - `CASE`/`ENDCASE` tables are supported as in Pascal PASM: `PTC` with the count and end-of-table address patched at `ENDCASE`, `ETC`, `value label` entries, and `ELSE label` entries (address only). An `ELSE` with a forward-referenced label is patched to that label's address (the same fix was applied to `Source\pasm\pasm.dpr`).
 - `calcadr` recalculates the parameter length after replacing a resolved label and no longer discards forward references whose names are substrings of already-defined labels (for example, `CPS1` after `LIB_CPS16`).
-- All `Source\C\lcc2\build\*.asm` fixtures produce binaries identical to those from Pascal PASM; `pc1403_switch`, assembled with C PASM, passes the MAME test.
+- C PASM uses the shorter `CAL` encoding for ROM calls below `0x2000`, unlike
+  Pascal PASM's `CALL` encoding. Image sizes and relocated addresses may
+  therefore differ even when the assembled programs are equivalent.
+- Forward expression operands are patched after labels are defined. In
+  particular, the lcc2 bounce LCD mapping pointer must resolve to `0xE962`,
+  not zero.
 - Label handling and the `.DW`, `.DB`, and `.ORG` directives have been aligned with the Pascal version and validated.
 - **Still to be verified:**
   - The `.EQU` directive (symbol definition)

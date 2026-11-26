@@ -70,6 +70,14 @@ char nlab[NLAB_SIZE][256];
 int nlabpos[NLAB_SIZE];
 char nlabasm[NLAB_SIZE][256];
 int nlabcnt = 0, nlabp = 0;
+typedef struct {
+    char expression[256];
+    int position, width, line;
+} expression_fixup;
+expression_fixup expression_fixups[NLAB_SIZE];
+int expression_fixup_count = 0;
+bool expression_unresolved = false;
+char undefined_symbol[256];
 int startadr = 0, blcnt, opp = 0;
 bool mcase = false;
 int ccase = 0, casecnt = 0, cline = 0, i = 0;
@@ -563,7 +571,8 @@ static int parse_number(const char **sp) {
         for (int i=0;i<symcnt;i++) if (strcmp(sym[i], tok)==0) {
             *sp = s; return atoi(symval[i]);
         }
-        // if not found, return 0
+        expression_unresolved = true;
+        strcpy(undefined_symbol, tok);
         *sp = s; return 0;
     }
     // parentheses
@@ -617,6 +626,7 @@ int parse_expr(const char **p) {
 }
 
 int mathparse(const char *expr, int base) {
+    expression_unresolved = false;
     if (!expr || expr[0]=='\0') return 0;
     char tmp[512]; strncpy(tmp, expr, 511); tmp[511]='\0'; trim(tmp);
     // uppercase tmp for symbol lookup
@@ -627,6 +637,21 @@ int mathparse(const char *expr, int base) {
     const char *p = tmp;
     int v = parse_expr(&p);
     return v;
+}
+
+static void emit_expression(const char *expression, int width) {
+    int value = mathparse(expression, 0);
+    if (expression_unresolved) {
+        if (expression_fixup_count >= NLAB_SIZE)
+            abort_c("Too many unresolved expressions!");
+        expression_fixup *fixup = &expression_fixups[expression_fixup_count++];
+        snprintf(fixup->expression, sizeof(fixup->expression), "%s", expression);
+        fixup->position = codpos;
+        fixup->width = width;
+        fixup->line = cline;
+    }
+    if (width == 2) addcode((value >> 8) & 0xFF);
+    addcode(value & 0xFF);
 }
 
 // doasm implementation
@@ -747,11 +772,7 @@ void doasm(const char *line) {
                 if (sc) *sc = '\0';
                 trim(token);
                 if (strlen(token) > 0) {
-                    int val = mathparse(token, 0);
-                    if (debug_enabled) {
-                        write_debug(".DB token='%s' val=%d\n", token, val);
-                    }
-                    addcode(val);
+                    emit_expression(token, 1);
                 }
                 token = strtok(NULL, ",");
             }
@@ -778,10 +799,7 @@ void doasm(const char *line) {
                 if (sc) *sc = '\0';
                 trim(token);
                 if (strlen(token) > 0) {
-                    int val = mathparse(token, 0);
-                    // Big endian: MSB first
-                    addcode((val >> 8) & 0xFF);
-                    addcode(val & 0xFF);
+                    emit_expression(token, 2);
                 }
                 token = strtok(NULL, ",");
             }
@@ -909,40 +927,20 @@ void doasm(const char *line) {
             if (NBARGU[opp] == 2) {
                 if (strlen(param1) > 0) {
                     int val = mathparse(param1, 0);
-                    // Accetta anche "0x00", "0b0", "00" come zero valido
                     bool is_zero_valid = (val == 0) && (
                         strcmp(param1, "0") == 0 ||
                         strcasecmp(param1, "0x0") == 0 ||
                         strcasecmp(param1, "0x00") == 0 ||
                         strcasecmp(param1, "0b0") == 0 ||
-                        strcasecmp(param1, "00") == 0
+                        strcasecmp(param1, "00") == 0 ||
+                        strncasecmp(param1, "LB(", 3) == 0 ||
+                        strncasecmp(param1, "HB(", 3) == 0
                     );
-                    // Accetta anche LB(...) e HB(...) con simboli non risolti
-                    bool is_lb_hb_unresolved = false;
-                    if (val == 0 && (strncmp(param1, "LB(", 3) == 0 || strncmp(param1, "HB(", 3) == 0)) {
-                        // Estrai il nome del simbolo tra parentesi
-                        const char *start = param1 + 3;
-                        const char *end = strchr(start, ')');
-                        if (end && end > start) {
-                            char symbol[256];
-                            size_t len = end - start;
-                            if (len < sizeof(symbol)) {
-                                strncpy(symbol, start, len);
-                                symbol[len] = '\0';
-                                // Rimuovi eventuali spazi
-                                trim(symbol);
-                                // Se il simbolo non è risolto, accetta senza warning
-                                if (!findsymbol(symbol)) {
-                                    is_lb_hb_unresolved = true;
-                                }
-                            }
-                        }
-                    }
-                    if (val == 0 && !is_zero_valid && !is_lb_hb_unresolved) {
+                    if (val == 0 && !is_zero_valid && !expression_unresolved) {
                         printf("Warning: invalid parameter for %s: '%s' at line %d\n", op, param1, cline);
                         return;
                     }
-                    addcode(val);
+                    emit_expression(param1, 1);
                 } else {
                     printf("Warning: missing parameter for %s at line %d\n", op, cline);
                     return;
@@ -954,31 +952,30 @@ void doasm(const char *line) {
                         return;
                     }
                     int val = mathparse(param1, 16);
-                    if (val == 0 && strcmp(param1, "0") != 0) {
+                    if (val == 0 && strcmp(param1, "0") != 0 && !expression_unresolved) {
                         printf("Warning: invalid parameter for %s: '%s' at line %d\n", op, param1, cline);
                         return;
                     }
-                    addcode((val >> 8) & 0xFF);
-                    addcode(val & 0xFF);
+                    emit_expression(param1, 2);
                 } else {
                     if (strlen(param1) > 0) {
                         int val1 = mathparse(param1, 0);
-                        if (val1 == 0 && strcmp(param1, "0") != 0) {
+                        if (val1 == 0 && strcmp(param1, "0") != 0 && !expression_unresolved) {
                             printf("Warning: invalid parameter for %s: '%s' at line %d\n", op, param1, cline);
                             return;
                         }
-                        addcode(val1);
+                        emit_expression(param1, 1);
                     } else {
                         printf("Warning: missing parameter for %s at line %d\n", op, cline);
                         return;
                     }
                     if (strlen(param2) > 0) {
                         int val2 = mathparse(param2, 0);
-                        if (val2 == 0 && strcmp(param2, "0") != 0) {
+                        if (val2 == 0 && strcmp(param2, "0") != 0 && !expression_unresolved) {
                             printf("Warning: invalid parameter for %s: '%s' at line %d\n", op, param2, cline);
                             return;
                         }
-                        addcode(val2);
+                        emit_expression(param2, 1);
                     } else {
                         printf("Warning: missing parameter for %s at line %d\n", op, cline);
                         return;
@@ -1329,6 +1326,23 @@ bool resolve_labels_and_write_bin(const char *output_filename, bool dsk_mode,
         printf("Warning: %d unresolved labels:\n", nlabcnt);
         for (i = 0; i < nlabcnt; i++) {
             printf("  %s (line with instruction: %s)\n", nlab[i], nlabasm[i]);
+        }
+        return false;
+    }
+
+    for (i = 0; i < expression_fixup_count; i++) {
+        expression_fixup *fixup = &expression_fixups[i];
+        int value = mathparse(fixup->expression, 0);
+        if (expression_unresolved) {
+            fprintf(stderr, "Line %d: Undefined symbol '%s' in expression '%s' in file %s\n",
+                    fixup->line, undefined_symbol, fixup->expression, cf);
+            return false;
+        }
+        if (fixup->width == 2) {
+            code[fixup->position] = (value >> 8) & 0xFF;
+            code[fixup->position + 1] = value & 0xFF;
+        } else {
+            code[fixup->position] = value & 0xFF;
         }
     }
 
