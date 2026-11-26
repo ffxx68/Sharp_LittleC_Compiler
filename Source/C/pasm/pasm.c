@@ -1241,9 +1241,10 @@ void doasm(const char *line) {
 
 
 // resolve_labels_and_write_bin implementation
-void resolve_labels_and_write_bin(const char *output_filename) {
+bool resolve_labels_and_write_bin(const char *output_filename, bool dsk_mode,
+                                  bool autostart_set, unsigned long autostart) {
     FILE *fout;
-    int i, j;
+    int i;
     bool resolved;
 
     if (debug_enabled) {
@@ -1331,17 +1332,49 @@ void resolve_labels_and_write_bin(const char *output_filename) {
         }
     }
 
+    if (dsk_mode && (startadr < 0 || (unsigned long)startadr > 0xFFFFFFUL ||
+                     (unsigned long)codpos > 0xFFFFFFUL)) {
+        fprintf(stderr, "Error: DSK start address and payload length must fit in 24 bits\n");
+        return false;
+    }
+
     // Write the binary file
     fout = fopen(output_filename, "wb");
     if (!fout) {
         perror("Error creating output file");
-        return;
+        return false;
     }
 
+    if (dsk_mode) {
+        unsigned long length = (unsigned long)codpos;
+        unsigned long start = (unsigned long)startadr;
+        unsigned long entry = autostart_set ? autostart : start;
+        unsigned char header[16] = {
+            0xFF, 0x20, 0x00, 0x00, 0x10,
+            (unsigned char)length, (unsigned char)(length >> 8), (unsigned char)(length >> 16),
+            (unsigned char)start, (unsigned char)(start >> 8), (unsigned char)(start >> 16),
+            (unsigned char)entry, (unsigned char)(entry >> 8), (unsigned char)(entry >> 16),
+            0x00, 0x0F
+        };
+        if (fwrite(header, 1, sizeof(header), fout) != sizeof(header)) {
+            perror("Error writing DSK header");
+            fclose(fout);
+            return false;
+        }
+    }
     size_t written = fwrite(code, 1, codpos, fout);
-    fclose(fout);
+    if (written != (size_t)codpos) {
+        perror("Error writing output file");
+        fclose(fout);
+        return false;
+    }
+    if (fclose(fout) != 0) {
+        perror("Error closing output file");
+        return false;
+    }
 
-    printf("Binary file written: %s (%zu bytes)\n", output_filename, written);
+    printf("%s file written: %s (%zu bytes)\n", dsk_mode ? "DSK" : "Binary",
+           output_filename, written + (dsk_mode ? 16 : 0));
     printf("Start address: %d (0x%X)\n", startadr, startadr);
     printf("Code size: %d bytes\n", codpos);
 
@@ -1359,17 +1392,21 @@ void resolve_labels_and_write_bin(const char *output_filename) {
             printf("  %s: %d (0x%X)\n", lab[i], labpos[i] + startadr, labpos[i] + startadr);
         }
     }
+    return true;
 }
 
 // Show help
 void show_help(const char *program_name) {
-    printf("Usage: %s [options] <file.asm> <file.bin>\n", program_name);
+    printf("Usage: %s [options] <file.asm> <output-file>\n", program_name);
     printf("\nOptions:\n");
     printf("  -d, --debug    Enable generation of debug.txt\n");
+    printf("  --dsk          Prepend a 16-byte DSK binary header\n");
+    printf("  --autostart <address>  DSK auto-start address (decimal or 0x hex; default: .ORG)\n");
     printf("  -h, --help     Show this help message\n");
     printf("\nExamples:\n");
     printf("  %s program.asm program.bin\n", program_name);
     printf("  %s -d program.asm program.bin    (with debug enabled)\n", program_name);
+    printf("  %s --dsk --autostart 0x9C40 program.asm program.dsk\n", program_name);
 }
 
 // main
@@ -1378,11 +1415,35 @@ int main(int argc, char *argv[]) {
     FILE *fin;
     char *input_file = NULL;
     char *output_file = NULL;
+    bool dsk_mode = false, autostart_set = false;
+    unsigned long autostart = 0;
 
     // Parse command line arguments
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--debug") == 0) {
             debug_enabled = true;
+        } else if (strcmp(argv[i], "--dsk") == 0) {
+            dsk_mode = true;
+        } else if (strcmp(argv[i], "--autostart") == 0) {
+            char *end;
+            const char *value;
+            int base;
+            if (++i >= argc) {
+                fprintf(stderr, "Error: --autostart requires an address\n");
+                return 1;
+            }
+            value = argv[i];
+            base = value[0] == '0' && (value[1] == 'x' || value[1] == 'X') ? 16 : 10;
+            if (!isdigit((unsigned char)value[0])) {
+                fprintf(stderr, "Error: invalid auto-start address: %s\n", value);
+                return 1;
+            }
+            autostart = strtoul(value, &end, base);
+            if (*end != '\0' || autostart > 0xFFFFFFUL) {
+                fprintf(stderr, "Error: auto-start address must be between 0 and 0xFFFFFF: %s\n", value);
+                return 1;
+            }
+            autostart_set = true;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             show_help(argv[0]);
             return 0;
@@ -1406,6 +1467,10 @@ int main(int argc, char *argv[]) {
     if (input_file == NULL || output_file == NULL) {
         fprintf(stderr, "Error: specify input and output files\n");
         show_help(argv[0]);
+        return 1;
+    }
+    if (autostart_set && !dsk_mode) {
+        fprintf(stderr, "Error: --autostart requires --dsk\n");
         return 1;
     }
 
@@ -1435,8 +1500,8 @@ int main(int argc, char *argv[]) {
 
     printf("Assembly completed. Bytes generated: %d\n", codpos);
 
-    resolve_labels_and_write_bin(output_file);
+    bool success = resolve_labels_and_write_bin(output_file, dsk_mode, autostart_set, autostart);
     close_debug_file();
 
-    return 0;
+    return success ? 0 : 1;
 }

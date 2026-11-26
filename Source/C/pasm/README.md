@@ -29,6 +29,37 @@ gcc -Wall -Wextra -O2 -std=c99 -o pasm pasm.c
 
 Run `make clean` to remove the generated executables.
 
+## Raw binary output
+
+By default, PASM writes the assembled bytes directly, with no header:
+
+```sh
+pasm program.asm program.bin
+```
+
+The `.ORG` directive sets the start address used when assembling address
+references, but the address is not included in the output file. Use `-d` or
+`--debug` to generate `debug.txt` during assembly.
+
+## DSK output
+
+Use `--dsk` to create a file compatible with the `SAVE M` command for the
+[CE-140F disk drive emulator](https://github.com/ffxx68/Sharp_ce140f_emul).
+It prepends a 16-byte DSK header without changing the assembled payload:
+
+```sh
+pasm --dsk program.asm program.dsk
+pasm --dsk --autostart 0x9C40 program.asm program.dsk
+```
+
+The load address is the assembler's `.ORG` start address (zero if omitted).
+The auto-start address defaults to that same address; `--autostart` overrides
+it with a decimal or `0x` hexadecimal 24-bit value. `--debug` can be used
+together with `--dsk`.
+
+Run `test/test_dsk.ps1` to verify the header and raw payload; it accepts an
+optional path to the PASM executable.
+
 How the test script works
 - Run `test/test_pasm.ps1` from the `test` subdirectory, passing the `.asm` filename as a parameter. The script:
   - assembles it with the local C version of PASM, producing `<name>_c.bin` (optionally use `-d` to generate `debug.txt`),
