@@ -11,17 +11,14 @@ From the repository root in PowerShell, preprocess, compile, and assemble:
 ```powershell
 gcc -E -P -nostdinc -I Source\C\lcc2\include Source\C\lcc2\demos\bounce\main.c -o Source\C\lcc2\build\bounce.c
 .\Source\C\lcc2\lcc2.exe --target PC1403 Source\C\lcc2\build\bounce.c -o Source\C\lcc2\build\bounce.asm
-.\pasm.exe Source\C\lcc2\build\bounce.asm Source\C\lcc2\build\bounce.bin
+.\Source\C\lcc2\pasm.exe --dsk Source\C\lcc2\build\bounce.asm Source\C\lcc2\build\bounce.bin
 ```
 
-The current generated image is 2,927 bytes. The Pascal demo assembles to 1,509
-bytes, so this port is 1.94 times as large. Moving state to globals reduced the
-earlier lcc2 image by 467 bytes (about 12%); Task 6.2 backend optimizations
-removed another 156 bytes, and sharing the LCD endpoints' 88-byte save area
-removed 264 bytes from the four LCD routines used here.
+NOTE - The (optional) `--dsk` flag creates a file compatible with the CE-140F disk format, 
+ready to be uploaded on a SD-card and loaded with a `LOAD M` command, using the [CE-140F disk drive emulator](https://github.com/ffxx68/Sharp_ce140f_emul).
 
 The image occupies `&E030`–`&EB9E`, so the repository's 2 KiB PC-1403
-reservation example (`POKE &FF01,&30,&E8`) is not large enough. In BASIC PRO
+reservation example (`POKE &FF01,&30,&E8`) is not large enough. Before loading, in BASIC PRO
 mode, reserve 3 KiB with `POKE &FF01,&30,&EC`, then `NEW` (this erases the
 current BASIC program). Transfer the binary to `&E030` and start it with
 `CALL &E030`.
